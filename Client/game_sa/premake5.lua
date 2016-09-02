@@ -17,20 +17,21 @@ project "Game SA"
 		includedirs { "../../vendor/sparsehash/current/src/windows" }
 	
 	filter {}
-		includedirs {
-			"../sdk",
-			"../../vendor/sparsehash/current/src/"
-		}
+
+	includedirs {
+		"../sdk/",
+		"../../vendor/sparsehash/current/src/"
+	}
 	
 	files {
 		"premake5.lua",
-		"*.h",
-		"*.hpp",
-		"*.cpp"
+		"**.h",
+		"**.hpp",
+		"**.cpp"
 	}
 	
 	filter "architecture:x64"
 		flags { "ExcludeFromBuild" } 
 		
 	filter "system:not windows"
-		flags { "ExcludeFromBuild" } 
+		flags { "ExcludeFromBuild" }
