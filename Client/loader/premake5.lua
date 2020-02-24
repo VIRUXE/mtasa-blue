@@ -17,7 +17,7 @@ project "Loader"
 	}
 
 	links {
-		"unrar", "d3d9",
+		"unrar", "d3d9", "Wscapi",
 		"../../vendor/nvapi/x86/nvapi.lib"
 	}
 
