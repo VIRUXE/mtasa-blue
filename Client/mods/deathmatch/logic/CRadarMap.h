@@ -2,8 +2,8 @@
  *
  *  PROJECT:     Multi Theft Auto v1.0
  *  LICENSE:     See LICENSE in the top level directory
- *  FILE:        mods/deathmatch/logic/CPlayerMap.h
- *  PURPOSE:     Header for player map class
+ *  FILE:        mods/deathmatch/logic/CRadarMap.h
+ *  PURPOSE:     Header for radar map class
  *
  *  Multi Theft Auto is available from http://www.multitheftauto.com/
  *
@@ -16,19 +16,19 @@
 #include <CClientTextDisplay.h>
 #include <gui/CGUI.h>
 
-class CPlayerMap
+class CRadarMap
 {
 public:
-    CPlayerMap(class CClientManager* pManager);
-    virtual ~CPlayerMap();
+    CRadarMap(class CClientManager* pManager);
+    virtual ~CRadarMap();
 
     void DoPulse();
     void DoRender();
 
-    bool IsPlayerMapShowing();
+    bool IsRadarShowing();
 
-    bool GetPlayerMapEnabled() const { return m_bIsPlayerMapEnabled; };
-    void SetPlayerMapEnabled(bool bIsRadarEnabled);
+    bool GetRadarEnabled() const { return m_bIsRadarEnabled; };
+    void SetRadarEnabled(bool bIsRadarEnabled);
 
     bool GetForcedState() const { return m_bForcedState; }
     void SetForcedState(bool bState);
@@ -38,14 +38,10 @@ public:
     void ToggleHelpText();
 
 protected:
-    void InternalSetPlayerMapEnabled(bool bEnabled);
+    void InternalSetRadarEnabled(bool bEnabled);
 
     void          CreateMarkerTextures();
     CTextureItem* GetMarkerTexture(CClientRadarMarker* pMarker, float fLocalZ, float* pfScale, SColor* pColor);
-    void          CreatePlayerBlipTexture();
-    void          CreateOrUpdateMapTexture();
-    void          UpdateOrRevertMapTexture(std::size_t imageIndex);
-    void          CreateAllTextures();
 
 public:
     bool IsAttachedToLocalPlayer() const { return m_bIsAttachedToLocal; };
@@ -83,13 +79,9 @@ private:
     class CClientRadarMarkerManager* m_pRadarMarkerManager;
     class CClientRadarAreaManager*   m_pRadarAreaManager;
 
-    bool m_failedToLoadTextures;
-
-    std::size_t m_playerMapImageIndex;
-
-    CTextureItem*              m_mapImageTexture;
-    CTextureItem*              m_playerMarkerTexture;
-    std::vector<CTextureItem*> m_markerTextureList;
+    CTextureItem*              m_pRadarImage;
+    CTextureItem*              m_pLocalPlayerBlip;
+    std::vector<CTextureItem*> m_MarkerTextureList;
 
     unsigned int m_uiHeight;
     unsigned int m_uiWidth;
@@ -105,7 +97,7 @@ private:
 
     float m_fZoom;
 
-    bool m_bIsPlayerMapEnabled;
+    bool m_bIsRadarEnabled;
     bool m_bForcedState;
     bool m_bIsAttachedToLocal;
 
