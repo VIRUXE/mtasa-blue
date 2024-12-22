@@ -2,8 +2,8 @@
  *
  *  PROJECT:     Multi Theft Auto v1.0
  *  LICENSE:     See LICENSE in the top level directory
- *  FILE:        mods/deathmatch/logic/CRadarMap.cpp
- *  PURPOSE:     Full screen radar map renderer
+ *  FILE:        mods/deathmatch/logic/CPlayerMap.cpp
+ *  PURPOSE:     Full screen player map renderer
  *
  *  Multi Theft Auto is available from http://www.multitheftauto.com/
  *
@@ -23,15 +23,19 @@ enum
     MARKER_LAST_SPRITE_INDEX = MARKER_FIRST_SPRITE_INDEX + RADAR_MARKER_LIMIT - 1,
 };
 
-CRadarMap::CRadarMap(CClientManager* pManager)
+constexpr std::array<std::uint32_t, 2> MAP_IMAGE_SIZES = {1024, 2048};
+
+CPlayerMap::CPlayerMap(CClientManager* pManager)
 {
+    m_failedToLoadTextures = false;
+
     // Setup our managers
     m_pManager = pManager;
     m_pRadarMarkerManager = pManager->GetRadarMarkerManager();
     m_pRadarAreaManager = m_pManager->GetRadarAreaManager();
 
-    // Set the radar bools
-    m_bIsRadarEnabled = false;
+    // Set the map bools
+    m_bIsPlayerMapEnabled = false;
     m_bForcedState = false;
     m_bIsAttachedToLocal = false;
     m_bHideHelpText = false;
@@ -52,17 +56,17 @@ CRadarMap::CRadarMap(CClientManager* pManager)
     m_fZoom = 1;
     m_iHorizontalMovement = 0;
     m_iVerticalMovement = 0;
-    SetupMapVariables();
 
-    // Create the radar and local player blip images
-    m_pRadarImage =
-        g_pCore->GetGraphics()->GetRenderItemManager()->CreateTexture(CalcMTASAPath("MTA\\cgui\\images\\radar.jpg"), NULL, false, 1024, 1024, RFORMAT_DXT1);
-    m_pLocalPlayerBlip = g_pCore->GetGraphics()->GetRenderItemManager()->CreateTexture(CalcMTASAPath("MTA\\cgui\\images\\radarset\\02.png"));
+    // Init texture vars
+    m_mapImageTexture = nullptr;
+    m_playerMarkerTexture = nullptr;
 
-    // Create the marker textures
-    CreateMarkerTextures();
+    // Create all map textures
+    CreateAllTextures();
 
     // Create the text displays for the help text
+    const SColorRGBA colorWhiteTransparent(255, 255, 255, 200);
+    const SColorRGBA colorWhite(255, 255, 255, 255);
     struct
     {
         SColor  color;
@@ -70,17 +74,15 @@ CRadarMap::CRadarMap(CClientManager* pManager)
         float   fScale;
         SString strMessage;
     } messageList[] = {
-        {SColorRGBA(255, 255, 255, 200), 0.92f, 1.5f, "Current Mode: Kill all humans"},
-        {SColorRGBA(255, 255, 255, 255), 0.95f, 1.0f, SString("Press %s to change mode.", *GetBoundKeyName("radar_attach"))},
-        {SColorRGBA(255, 255, 255, 255), 0.05f, 1.0f,
-         SString("Press %s/%s to zoom in/out.", *GetBoundKeyName("radar_zoom_in"), *GetBoundKeyName("radar_zoom_out"))},
-        {SColorRGBA(255, 255, 255, 255), 0.08f, 1.0f,
-         SString("Press %s, %s, %s, %s to navigate the map.", *GetBoundKeyName("radar_move_north"), *GetBoundKeyName("radar_move_east"),
-                 *GetBoundKeyName("radar_move_south"), *GetBoundKeyName("radar_move_west"))},
-        {SColorRGBA(255, 255, 255, 255), 0.11f, 1.0f,
-         SString("Press %s/%s to change opacity.", *GetBoundKeyName("radar_opacity_down"), *GetBoundKeyName("radar_opacity_up"))},
-        {SColorRGBA(255, 255, 255, 255), 0.14f, 1.0f, SString("Press %s to hide the map.", *GetBoundKeyName("radar"))},
-        {SColorRGBA(255, 255, 255, 255), 0.17f, 1.0f, SString("Press %s to hide this help text.", *GetBoundKeyName("radar_help"))},
+        {colorWhiteTransparent, 0.92f, 1.5f, ""},
+        {colorWhite, 0.95f, 1.0f, SString(_("Change mode: %s"), *GetBoundKeyName("radar_attach"))},
+
+        {colorWhite, 0.05f, 1.0f, SString(_("Zoom: %s/%s     Movement: %s, %s, %s, %s     Opacity: %s/%s"),
+                 *GetBoundKeyName("radar_zoom_in"), *GetBoundKeyName("radar_zoom_out"), *GetBoundKeyName("radar_move_north"),
+                 *GetBoundKeyName("radar_move_east"), *GetBoundKeyName("radar_move_south"), *GetBoundKeyName("radar_move_west"),
+                 *GetBoundKeyName("radar_opacity_down"), *GetBoundKeyName("radar_opacity_up"))},
+        {colorWhite, 0.07f, 1.0f, SString(_("Toggle map: %s     Toggle help text: %s"),
+                 *GetBoundKeyName("radar"), *GetBoundKeyName("radar_help"))},
     };
 
     for (uint i = 0; i < NUMELMS(messageList); i++)
@@ -98,26 +100,82 @@ CRadarMap::CRadarMap(CClientManager* pManager)
 
     // Default to attached to player
     SetAttachedToLocalPlayer(true);
+
+    SetupMapVariables();
 }
 
-CRadarMap::~CRadarMap()
+CPlayerMap::~CPlayerMap()
 {
     // Delete our images
-    SAFE_RELEASE(m_pRadarImage);
-    SAFE_RELEASE(m_pLocalPlayerBlip);
-
-    for (uint i = 0; i < m_MarkerTextureList.size(); i++)
-        SAFE_RELEASE(m_MarkerTextureList[i]);
-
-    m_MarkerTextureList.clear();
+    SAFE_RELEASE(m_mapImageTexture);
+    SAFE_RELEASE(m_playerMarkerTexture);
+    for (uint i = 0; i < m_markerTextureList.size(); i++)
+        SAFE_RELEASE(m_markerTextureList[i]);
+    m_markerTextureList.clear();
 
     // Don't need to delete the help texts as those are destroyed by the display manager
 }
 
-void CRadarMap::DoPulse()
+void CPlayerMap::CreateOrUpdateMapTexture()
 {
-    // If our radar image exists
-    if (IsRadarShowing())
+    const std::uint32_t mapSize = MAP_IMAGE_SIZES[m_playerMapImageIndex];
+    const SString       fileName("MTA\\cgui\\images\\map_%d.png", mapSize);
+
+    auto* newTexture = g_pCore->GetGraphics()->GetRenderItemManager()->CreateTexture(CalcMTASAPath(fileName), nullptr, false, mapSize, mapSize, RFORMAT_DXT1);
+    if (!newTexture)
+        throw std::runtime_error("Failed to load map image");
+
+    SAFE_RELEASE(m_mapImageTexture);
+    m_mapImageTexture = newTexture;
+}
+
+void CPlayerMap::UpdateOrRevertMapTexture(std::size_t newImageIndex)
+{
+    const std::size_t oldImageIndex = m_playerMapImageIndex;
+    try
+    {
+        m_playerMapImageIndex = newImageIndex;
+        CreateOrUpdateMapTexture();
+    }
+    catch (const std::exception& e)
+    {
+        m_playerMapImageIndex = oldImageIndex;
+        g_pCore->GetConsole()->Printf("Problem updating map image: %s", e.what());
+    }
+}
+
+void CPlayerMap::CreatePlayerBlipTexture()
+{
+    m_playerMarkerTexture = g_pCore->GetGraphics()->GetRenderItemManager()->CreateTexture(CalcMTASAPath("MTA\\cgui\\images\\radarset\\02.png"));
+    if (!m_playerMarkerTexture)
+        throw std::runtime_error("Failed to load player blip image");
+}
+
+void CPlayerMap::CreateAllTextures()
+{
+    try
+    {
+        // Create the map texture
+        m_playerMapImageIndex = g_pCore->GetCVars()->GetValue<std::size_t>("mapimage");
+        CreateOrUpdateMapTexture();
+
+        // Create the player blip texture
+        CreatePlayerBlipTexture();
+
+        // Create the other marker textures
+        CreateMarkerTextures();
+    }
+    catch (const std::exception& e)
+    {
+        m_failedToLoadTextures = true;
+        g_pCore->GetConsole()->Printf("Problem initializing player map: %s", e.what());
+    }
+}
+
+void CPlayerMap::DoPulse()
+{
+    // If our map image exists
+    if (IsPlayerMapShowing())
     {
         // If we are following the local player blip
         if (m_bIsAttachedToLocal)
@@ -154,11 +212,11 @@ void CRadarMap::DoPulse()
 }
 
 //
-// Precreate all the textures for the radar map markers
+// Precreate all the textures for the player map markers
 //
-void CRadarMap::CreateMarkerTextures()
+void CPlayerMap::CreateMarkerTextures()
 {
-    assert(m_MarkerTextureList.empty());
+    m_markerTextureList.clear();
     SString strRadarSetDirectory = CalcMTASAPath("MTA\\cgui\\images\\radarset\\");
 
     // Load the 3 shapes
@@ -166,25 +224,27 @@ void CRadarMap::CreateMarkerTextures()
     for (uint i = 0; i < NUMELMS(shapeFileNames); i++)
     {
         CTextureItem* pTextureItem = g_pCore->GetGraphics()->GetRenderItemManager()->CreateTexture(PathJoin(strRadarSetDirectory, shapeFileNames[i]));
-        m_MarkerTextureList.push_back(pTextureItem);
+        m_markerTextureList.push_back(pTextureItem);
     }
 
-    assert(m_MarkerTextureList.size() == MARKER_FIRST_SPRITE_INDEX);
+    if (m_markerTextureList.size() != MARKER_FIRST_SPRITE_INDEX)
+        throw std::runtime_error("Failed to load marker textures [1]");
 
     // Load the icons
     for (uint i = 0; i < RADAR_MARKER_LIMIT; i++)
     {
         CTextureItem* pTextureItem = g_pCore->GetGraphics()->GetRenderItemManager()->CreateTexture(PathJoin(strRadarSetDirectory, SString("%02u.png", i + 1)));
-        m_MarkerTextureList.push_back(pTextureItem);
+        m_markerTextureList.push_back(pTextureItem);
     }
 
-    assert(m_MarkerTextureList.size() == MARKER_LAST_SPRITE_INDEX + 1);
+    if (m_markerTextureList.size() != MARKER_LAST_SPRITE_INDEX + 1)
+        throw std::runtime_error("Failed to load marker textures [2]");
 }
 
 //
 // Get a texture for a marker, including scale and color
 //
-CTextureItem* CRadarMap::GetMarkerTexture(CClientRadarMarker* pMarker, float fLocalZ, float* pfScale, SColor* pColor)
+CTextureItem* CPlayerMap::GetMarkerTexture(CClientRadarMarker* pMarker, float fLocalZ, float* pfScale, SColor* pColor)
 {
     float  fScale = pMarker->GetScale();
     ulong  ulSprite = pMarker->GetSprite();
@@ -220,26 +280,33 @@ CTextureItem* CRadarMap::GetMarkerTexture(CClientRadarMarker* pMarker, float fLo
     *pfScale = fScale;
     *pColor = color;
 
-    if (uiListIndex >= m_MarkerTextureList.size())
+    if (uiListIndex >= m_markerTextureList.size())
         return NULL;
 
-    return m_MarkerTextureList[uiListIndex];
+    return m_markerTextureList[uiListIndex];
 }
 
-void CRadarMap::DoRender()
+void CPlayerMap::DoRender()
 {
-    bool bIsRadarShowing = IsRadarShowing();
+    bool isMapShowing = IsPlayerMapShowing();
 
-    // Render if showing
-    if (bIsRadarShowing)
+    // Render if showing and textures are all loaded
+    if (isMapShowing && !m_failedToLoadTextures)
     {
         // Get the alpha value from the settings
-        int iRadarAlpha;
-        g_pCore->GetCVars()->Get("mapalpha", iRadarAlpha);
+        int mapAlpha;
+        g_pCore->GetCVars()->Get("mapalpha", mapAlpha);
+        const SColorARGB mapColor(mapAlpha, 255, 255, 255);
 
-        g_pCore->GetGraphics()->DrawTexture(m_pRadarImage, static_cast<float>(m_iMapMinX), static_cast<float>(m_iMapMinY),
-                                            m_fMapSize / m_pRadarImage->m_uiSizeX, m_fMapSize / m_pRadarImage->m_uiSizeY, 0.0f, 0.0f, 0.0f,
-                                            SColorARGB(iRadarAlpha, 255, 255, 255));
+        // Update the image if the user changed it via a setting
+        auto mapImageIndex = g_pCore->GetCVars()->GetValue<std::size_t>("mapimage");
+        if (mapImageIndex != m_playerMapImageIndex)
+        {
+            UpdateOrRevertMapTexture(mapImageIndex);
+        }
+
+        g_pCore->GetGraphics()->DrawTexture(m_mapImageTexture, static_cast<float>(m_iMapMinX), static_cast<float>(m_iMapMinY),
+                                            m_fMapSize / m_mapImageTexture->m_uiSizeX, m_fMapSize / m_mapImageTexture->m_uiSizeY, 0.0f, 0.0f, 0.0f, mapColor);
 
         // Grab the info for the local player blip
         CVector2D vecLocalPos;
@@ -316,11 +383,11 @@ void CRadarMap::DoRender()
             }
         }
 
-        g_pCore->GetGraphics()->DrawTexture(m_pLocalPlayerBlip, vecLocalPos.fX, vecLocalPos.fY, 1.0, 1.0, vecLocalRot.fZ, 0.5f, 0.5f);
+        g_pCore->GetGraphics()->DrawTexture(m_playerMarkerTexture, vecLocalPos.fX, vecLocalPos.fY, 1.0, 1.0, vecLocalRot.fZ, 0.5f, 0.5f);
     }
 
     // Update visibility of help text
-    bool bRequiredTextVisible = bIsRadarShowing && !m_bHideHelpText;
+    bool bRequiredTextVisible = isMapShowing && !m_bHideHelpText;
     if (bRequiredTextVisible != m_bTextVisible)
     {
         m_bTextVisible = bRequiredTextVisible;
@@ -331,31 +398,31 @@ void CRadarMap::DoRender()
     }
 }
 
-void CRadarMap::SetRadarEnabled(bool bIsRadarEnabled)
+void CPlayerMap::SetPlayerMapEnabled(bool show)
 {
-    bool bAlreadyEnabled = (m_bIsRadarEnabled || m_bForcedState);
-    bool bWillShow = (bIsRadarEnabled || m_bForcedState);
-    if (bAlreadyEnabled != bWillShow)
+    bool alreadyEnabled = (m_bIsPlayerMapEnabled || m_bForcedState);
+    bool definitiveShow = (show || m_bForcedState);
+    if (alreadyEnabled != definitiveShow)
     {
-        InternalSetRadarEnabled(bWillShow);
+        InternalSetPlayerMapEnabled(definitiveShow);
     }
-    m_bIsRadarEnabled = bIsRadarEnabled;
+    m_bIsPlayerMapEnabled = show;
 }
 
-void CRadarMap::SetForcedState(bool bState)
+void CPlayerMap::SetForcedState(bool state)
 {
-    bool bAlreadyShowing = (m_bIsRadarEnabled || m_bForcedState);
-    bool bWillShow = (m_bIsRadarEnabled || bState);
-    if (bAlreadyShowing != bWillShow)
+    bool currState = (m_bIsPlayerMapEnabled || m_bForcedState);
+    bool definitiveState = (m_bIsPlayerMapEnabled || state);
+    if (currState != definitiveState)
     {
-        InternalSetRadarEnabled(bWillShow);
+        InternalSetPlayerMapEnabled(definitiveState);
     }
-    m_bForcedState = bState;
+    m_bForcedState = state;
 }
 
-void CRadarMap::InternalSetRadarEnabled(bool bEnabled)
+void CPlayerMap::InternalSetPlayerMapEnabled(bool enable)
 {
-    if (bEnabled)
+    if (enable)
     {
         m_bChatVisible = g_pCore->IsChatVisible();
         m_bChatInputBlocked = g_pCore->IsChatInputBlocked();
@@ -375,7 +442,7 @@ void CRadarMap::InternalSetRadarEnabled(bool bEnabled)
     }
 }
 
-bool CRadarMap::CalculateEntityOnScreenPosition(CClientEntity* pEntity, CVector2D& vecLocalPos)
+bool CPlayerMap::CalculateEntityOnScreenPosition(CClientEntity* pEntity, CVector2D& vecLocalPos)
 {
     // If the entity exists
     if (pEntity)
@@ -406,7 +473,7 @@ bool CRadarMap::CalculateEntityOnScreenPosition(CClientEntity* pEntity, CVector2
     return false;
 }
 
-bool CRadarMap::CalculateEntityOnScreenPosition(CVector vecPosition, CVector2D& vecLocalPos)
+bool CPlayerMap::CalculateEntityOnScreenPosition(CVector vecPosition, CVector2D& vecLocalPos)
 {
     // Adjust to the map variables and create the map ratio
     float fX = vecPosition.fX + 3000.0f;
@@ -428,7 +495,7 @@ bool CRadarMap::CalculateEntityOnScreenPosition(CVector vecPosition, CVector2D& 
     return false;
 }
 
-void CRadarMap::SetupMapVariables()
+void CPlayerMap::SetupMapVariables()
 {
     // Calculate the map size and the middle of the screen coords
     m_fMapSize = static_cast<float>(m_uiHeight * m_fZoom);
@@ -524,7 +591,7 @@ void CRadarMap::SetupMapVariables()
     }
 }
 
-void CRadarMap::ZoomIn()
+void CPlayerMap::ZoomIn()
 {
     if (m_fZoom <= 4)
     {
@@ -533,7 +600,7 @@ void CRadarMap::ZoomIn()
     }
 }
 
-void CRadarMap::ZoomOut()
+void CPlayerMap::ZoomOut()
 {
     if (m_fZoom >= 1)
     {
@@ -559,7 +626,7 @@ void CRadarMap::ZoomOut()
     }
 }
 
-void CRadarMap::MoveNorth()
+void CPlayerMap::MoveNorth()
 {
     if (!m_bIsAttachedToLocal)
     {
@@ -579,7 +646,7 @@ void CRadarMap::MoveNorth()
     }
 }
 
-void CRadarMap::MoveSouth()
+void CPlayerMap::MoveSouth()
 {
     if (!m_bIsAttachedToLocal)
     {
@@ -599,7 +666,7 @@ void CRadarMap::MoveSouth()
     }
 }
 
-void CRadarMap::MoveEast()
+void CPlayerMap::MoveEast()
 {
     if (!m_bIsAttachedToLocal)
     {
@@ -619,7 +686,7 @@ void CRadarMap::MoveEast()
     }
 }
 
-void CRadarMap::MoveWest()
+void CPlayerMap::MoveWest()
 {
     if (!m_bIsAttachedToLocal)
     {
@@ -639,30 +706,26 @@ void CRadarMap::MoveWest()
     }
 }
 
-void CRadarMap::SetAttachedToLocalPlayer(bool bIsAttachedToLocal)
+void CPlayerMap::SetAttachedToLocalPlayer(bool bIsAttachedToLocal)
 {
     m_bIsAttachedToLocal = bIsAttachedToLocal;
     SetupMapVariables();
 
     if (m_bIsAttachedToLocal)
-    {
-        m_HelpTextList[0]->SetCaption("Current Mode: Attached to local player");
-    }
+        m_HelpTextList[0]->SetCaption(_("Following Player"));
     else
-    {
-        m_HelpTextList[0]->SetCaption("Current Mode: Free Move");
-    }
+        m_HelpTextList[0]->SetCaption(_("Free Movement"));
 }
 
-bool CRadarMap::IsRadarShowing()
+bool CPlayerMap::IsPlayerMapShowing()
 {
-    return ((m_bIsRadarEnabled || m_bForcedState) && m_pRadarImage && m_pLocalPlayerBlip && (!g_pCore->GetConsole()->IsVisible() && !g_pCore->IsMenuVisible()));
+    return ((m_bIsPlayerMapEnabled || m_bForcedState) && m_mapImageTexture && m_playerMarkerTexture && (!g_pCore->GetConsole()->IsVisible() && !g_pCore->IsMenuVisible()));
 }
 
-bool CRadarMap::GetBoundingBox(CVector& vecMin, CVector& vecMax)
+bool CPlayerMap::GetBoundingBox(CVector& vecMin, CVector& vecMax)
 {
-    // If our radar image exists (Values are not calculated unless map is showing)
-    if (IsRadarShowing())
+    // If our map image exists (Values are not calculated unless map is showing)
+    if (IsPlayerMapShowing())
     {
         vecMin.fX = static_cast<float>(m_iMapMinX);
         vecMin.fY = static_cast<float>(m_iMapMinY);
@@ -678,12 +741,12 @@ bool CRadarMap::GetBoundingBox(CVector& vecMin, CVector& vecMax)
     }
 }
 
-void CRadarMap::ToggleHelpText()
+void CPlayerMap::ToggleHelpText()
 {
     m_bHideHelpText = !m_bHideHelpText;
 }
 
-SString CRadarMap::GetBoundKeyName(const SString& strCommand)
+SString CPlayerMap::GetBoundKeyName(const SString& strCommand)
 {
     CCommandBind* pCommandBind = g_pCore->GetKeyBinds()->GetBindFromCommand(strCommand, 0, 0, 0, false, 0);
     if (!pCommandBind)
